@@ -5,8 +5,8 @@ from imagehash import hex_to_hash
 DB_PATH = "truthtrail.db"
 
 
-def init_db():
-    """Creates the feedback table if it doesn't exist yet."""
+def init_db() -> None:
+    """Create the reviewer_feedback table if it does not exist."""
     conn = sqlite3.connect(DB_PATH)
     conn.execute(
         """
@@ -15,7 +15,7 @@ def init_db():
             phash TEXT NOT NULL,
             original_verdict TEXT NOT NULL,
             human_action TEXT NOT NULL,
-            note TEXT,
+            note TEXT DEFAULT '',
             created_at TEXT NOT NULL
         )
         """
@@ -24,8 +24,8 @@ def init_db():
     conn.close()
 
 
-def save_feedback(phash_str: str, original_verdict: str, human_action: str, note: str = ""):
-    """Stores a reviewer's Accept or Override decision."""
+def save_feedback(phash, original_verdict: str, human_action: str, note: str = "") -> None:
+    """Save a reviewer Accept/Override decision into SQLite."""
     init_db()
     conn = sqlite3.connect(DB_PATH)
     conn.execute(
@@ -33,35 +33,44 @@ def save_feedback(phash_str: str, original_verdict: str, human_action: str, note
         INSERT INTO reviewer_feedback (phash, original_verdict, human_action, note, created_at)
         VALUES (?, ?, ?, ?, ?)
         """,
-        (phash_str, original_verdict, human_action, note, datetime.now().isoformat(timespec="seconds")),
+        (str(phash), original_verdict, human_action, note.strip(), datetime.now().isoformat(timespec="seconds")),
     )
     conn.commit()
     conn.close()
 
 
 def lookup_feedback(current_phash, max_distance: int = 6) -> dict | None:
-    """Checks if a visually similar image was previously reviewed by a human."""
+    """
+    Search SQLite feedback memory for a visually similar image.
+    Returns the most recent matching human decision, or None.
+    """
     init_db()
     conn = sqlite3.connect(DB_PATH)
     rows = conn.execute(
-        "SELECT phash, original_verdict, human_action, note, created_at FROM reviewer_feedback ORDER BY id DESC"
+        """
+        SELECT phash, original_verdict, human_action, note, created_at
+        FROM reviewer_feedback
+        ORDER BY id DESC
+        """
     ).fetchall()
     conn.close()
 
+    current_hash_obj = hex_to_hash(current_phash) if isinstance(current_phash, str) else current_phash
+
     for saved_hash_str, orig_verdict, action, note, created_at in rows:
-        distance = current_phash - hex_to_hash(saved_hash_str)
+        try:
+            distance = current_hash_obj - hex_to_hash(saved_hash_str)
+        except Exception:
+            continue
+
         if distance <= max_distance:
             return {
-                "tool": "feedback_memory",
-                "match_found": True,
+                "matched_phash": saved_hash_str,
                 "distance": int(distance),
                 "original_verdict": orig_verdict,
                 "human_action": action,
                 "note": note,
-                "reviewed_at": created_at,
-                "reason": (
-                    f"Matched prior human review ({action}, distance {distance}/64) "
-                    f"from {created_at}."
-                ),
+                "created_at": created_at,
             }
+
     return None
